@@ -1,0 +1,10 @@
+[Unit]
+Description=Confere a imagem :stable do whatsapp-api-go de madrugada
+
+[Timer]
+OnCalendar=*-*-* 04:00:00 America/Sao_Paulo
+RandomizedDelaySec=10m
+Persistent=true
+
+[Install]
+WantedBy=timers.target

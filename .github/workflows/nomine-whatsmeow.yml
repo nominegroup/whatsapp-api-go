@@ -1,0 +1,98 @@
+# Toda segunda: se saiu whatsmeow nova (é ela que diz ao WhatsApp a versão do cliente; versão velha é recusada com
+# "Client outdated (405)"), prepara a branch bot/whatsmeow-<versão> com a atualização e os testes, e abre uma issue
+# com o link do PR. A organização não deixa o Actions abrir PR: quem abre é uma pessoa, e o PR roda a CI normal.
+name: Whatsmeow (Nomine)
+on:
+  schedule:
+    - cron: '0 12 * * 1'
+  workflow_dispatch:
+permissions:
+  contents: write
+  issues: write
+concurrency:
+  group: nomine-whatsmeow
+jobs:
+  bump:
+    runs-on: ubuntu-latest
+    env:
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: main
+      - uses: actions/setup-go@v7
+        with:
+          go-version-file: go.mod
+      - id: ver
+        run: |
+          current=$(awk '$1 == "go.mau.fi/whatsmeow" { print $2 }' go.mod)
+          latest=$(curl -fsS https://proxy.golang.org/go.mau.fi/whatsmeow/@latest | jq -r .Version)
+          echo "current=$current" >> "$GITHUB_OUTPUT"
+          echo "latest=$latest" >> "$GITHUB_OUTPUT"
+          echo "branch=bot/whatsmeow-${latest##*-}" >> "$GITHUB_OUTPUT"
+          if [ "$current" = "$latest" ]; then
+            echo "skip=true" >> "$GITHUB_OUTPUT"
+            echo "whatsmeow em dia ($current)." >> "$GITHUB_STEP_SUMMARY"
+          elif git ls-remote --exit-code origin "refs/heads/bot/whatsmeow-${latest##*-}" >/dev/null; then
+            echo "skip=true" >> "$GITHUB_OUTPUT"
+            echo "A branch da $latest já existe." >> "$GITHUB_STEP_SUMMARY"
+          fi
+      - if: steps.ver.outputs.skip != 'true'
+        id: bump
+        env:
+          CURRENT: ${{ steps.ver.outputs.current }}
+          LATEST: ${{ steps.ver.outputs.latest }}
+        run: |
+          waver() { grep -ho 'var waVersion = WAVersionContainer{[0-9, ]*}' "$(go list -m -f '{{.Dir}}' go.mau.fi/whatsmeow)/store/clientpayload.go" | grep -o '{.*}' | tr -d '{} ' | tr , .; }
+          echo "client_old=$(waver)" >> "$GITHUB_OUTPUT"
+          go get "go.mau.fi/whatsmeow@$LATEST"
+          go mod tidy
+          echo "client_new=$(waver)" >> "$GITHUB_OUTPUT"
+          # A trava do projeto confere a versão revisada. Se a matriz de eventos (TestWebhookEventCoverage) continuar
+          # passando, a nova versão não trouxe evento novo e a revisão vale; se quebrar, a issue pede revisão manual.
+          sed -i "s|^const auditedWhatsmeowVersion = \".*\"|const auditedWhatsmeowVersion = \"$LATEST\"|" internal/whatsapp/webhook_event_coverage_test.go
+          set +e
+          { go build ./... && go vet ./... && go test ./... ; } > test.log 2>&1
+          rc=$?
+          echo "ok=$([ "$rc" -eq 0 ] && echo true || echo false)" >> "$GITHUB_OUTPUT"
+          set -e
+          tail -60 test.log > test-tail.log
+          rm test.log
+      - if: steps.ver.outputs.skip != 'true'
+        env:
+          BRANCH: ${{ steps.ver.outputs.branch }}
+          CURRENT: ${{ steps.ver.outputs.current }}
+          LATEST: ${{ steps.ver.outputs.latest }}
+          OK: ${{ steps.bump.outputs.ok }}
+          CLIENT_OLD: ${{ steps.bump.outputs.client_old }}
+          CLIENT_NEW: ${{ steps.bump.outputs.client_new }}
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git checkout -b "$BRANCH"
+          git add go.mod go.sum internal/whatsapp/webhook_event_coverage_test.go
+          git commit -m "chore(deps): whatsmeow $LATEST (cliente $CLIENT_NEW)"
+          git push origin "$BRANCH"
+          if [ "$OK" = "true" ]; then status="Build, vet e testes passaram."; else status="**Os testes falharam**: revisar antes de abrir o PR (se for a matriz de eventos, atualizar \`webhook_event_coverage_test.go\`)."; fi
+          {
+            echo "Saiu whatsmeow nova. É ela que informa ao WhatsApp a versão do cliente; versão velha é recusada (\`Client outdated (405)\`) e o QR Code para de sair."
+            echo
+            echo "| | whatsmeow | cliente WhatsApp |"
+            echo "|---|---|---|"
+            echo "| hoje | \`$CURRENT\` | \`$CLIENT_OLD\` |"
+            echo "| nova | \`$LATEST\` | \`$CLIENT_NEW\` |"
+            echo
+            echo "$status"
+            echo
+            echo "**Abrir o PR:** $GITHUB_SERVER_URL/$GITHUB_REPOSITORY/compare/main...$BRANCH?expand=1"
+            echo
+            echo "Depois do merge, aprovar o job \`promote\` (environment \`production\`) em Imagem (Nomine): a VM troca às 04:00."
+            echo
+            echo "<details><summary>Fim do log dos testes</summary>"
+            echo
+            echo '```'
+            cat test-tail.log
+            echo '```'
+            echo "</details>"
+          } > body.md
+          gh issue create --title "whatsmeow ${LATEST##*-}: atualizar o whatsapp-api-go" --body-file body.md
