@@ -1,0 +1,93 @@
+# Imagem do whatsapp-api-go para a VM hub-tailscale-wa (ver NOMINE.md).
+# PR: testes + build + smoke. main: publica no Artifact Registry e, com aprovação no environment
+# "production", move a tag :stable, que a VM puxa sozinha de madrugada.
+name: Imagem (Nomine)
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: nomine-image-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+env:
+  IMAGE: us-east1-docker.pkg.dev/nomine-group/whatsapp-api/whatsapp-go-api
+  WIF_PROVIDER: projects/962544036837/locations/global/workloadIdentityPools/github/providers/github-whatsapp-api-go
+  WIF_SA: whatsapp-api-ci@nomine-group.iam.gserviceaccount.com
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-go@v7
+        with:
+          go-version-file: go.mod
+      - run: go vet ./...
+      - run: go test ./...
+
+  image:
+    needs: test
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      id-token: write
+    outputs:
+      digest: ${{ steps.push.outputs.digest }}
+      tag: ${{ steps.meta.outputs.tag }}
+    steps:
+      - uses: actions/checkout@v7
+      - id: meta
+        run: |
+          wm=$(awk '$1 == "go.mau.fi/whatsmeow" { print $2 }' go.mod)
+          echo "whatsmeow=$wm" >> "$GITHUB_OUTPUT"
+          echo "tag=sha-${GITHUB_SHA::7}" >> "$GITHUB_OUTPUT"
+      - uses: docker/setup-buildx-action@v4
+      - name: Build
+        run: |
+          docker buildx build --load -t whatsapp-go-api:ci \
+            --build-arg APP_VERSION=${{ steps.meta.outputs.tag }} \
+            --build-arg VCS_REF=$GITHUB_SHA \
+            --build-arg VCS_URL=$GITHUB_SERVER_URL/$GITHUB_REPOSITORY \
+            --build-arg BUILD_DATE=$(date -u +%Y-%m-%dT%H:%M:%SZ) \
+            --label com.nomine.whatsmeow=${{ steps.meta.outputs.whatsmeow }} \
+            .
+      - name: Smoke (Postgres + /health)
+        run: .github/scripts/smoke.sh whatsapp-go-api:ci
+      - if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main'
+        uses: google-github-actions/auth@v3
+        with:
+          workload_identity_provider: ${{ env.WIF_PROVIDER }}
+          service_account: ${{ env.WIF_SA }}
+      - if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main'
+        uses: google-github-actions/setup-gcloud@v3
+      - id: push
+        if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main'
+        name: Publica
+        run: |
+          gcloud auth configure-docker us-east1-docker.pkg.dev --quiet
+          docker tag whatsapp-go-api:ci "$IMAGE:${{ steps.meta.outputs.tag }}"
+          docker push -q "$IMAGE:${{ steps.meta.outputs.tag }}"
+          digest=$(docker image inspect "$IMAGE:${{ steps.meta.outputs.tag }}" --format '{{index .RepoDigests 0}}' | cut -d@ -f2)
+          echo "digest=$digest" >> "$GITHUB_OUTPUT"
+          echo "Publicada: \`$IMAGE:${{ steps.meta.outputs.tag }}\` (\`$digest\`), whatsmeow \`${{ steps.meta.outputs.whatsmeow }}\`" >> "$GITHUB_STEP_SUMMARY"
+
+  promote:
+    needs: image
+    if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    # Aprovação manual: a VM troca o container (as sessões reconectam) na próxima madrugada.
+    environment: production
+    permissions:
+      contents: read
+      id-token: write
+    steps:
+      - uses: google-github-actions/auth@v3
+        with:
+          workload_identity_provider: ${{ env.WIF_PROVIDER }}
+          service_account: ${{ env.WIF_SA }}
+      - uses: google-github-actions/setup-gcloud@v3
+      - run: |
+          gcloud artifacts docker tags add "$IMAGE@${{ needs.image.outputs.digest }}" "$IMAGE:stable" --quiet
+          echo "\`:stable\` → \`${{ needs.image.outputs.tag }}\` (\`${{ needs.image.outputs.digest }}\`). A VM troca às 04:00 (São Paulo)." >> "$GITHUB_STEP_SUMMARY"
