@@ -14,6 +14,14 @@ no painel, o QR Code não sai. A versão vem da biblioteca whatsmeow compilada n
 `codechat/whatsapp-go-api` parou em 28/07/2026 e foi recusada em 19/12/2026. Aqui a imagem é nossa e a whatsmeow é
 atualizada toda semana.
 
+## Mudanças no código
+
+Poucas e pequenas, para o merge do upstream continuar simples. Cada uma tem comentário `nomine fork` no código.
+
+- `GET /instance/connect/{instance}` repetido durante o pareamento devolve o QR atual (`base64`, `code`, `count`) em
+  vez de só `alreadyConnecting`. Sem isso, a tela do chat, que consulta a cada 5 s, ficava no primeiro QR e travava
+  em "Gerando o QR Code…" quando ele vencia (`pairingInProgressResult` em `internal/whatsapp/service.go`).
+
 ## Esteira
 
 | Workflow | Quando | O quê |

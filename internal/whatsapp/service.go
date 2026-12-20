@@ -139,11 +139,7 @@ func (s *Service) ConnectQRCode(ctx context.Context, instanceName string, bearer
 		return QRCodeConnectionResult{}, err
 	}
 	if !locked {
-		return QRCodeConnectionResult{
-			InstanceName:      instance.Instance.Name,
-			ConnectionStatus:  string(types.InstanceConnectionStatusConnecting),
-			AlreadyConnecting: true,
-		}, nil
+		return s.pairingInProgressResult(instanceID, instance.Instance.Name), nil
 	}
 	lockHeld := true
 	defer func() {
@@ -165,11 +161,7 @@ func (s *Service) ConnectQRCode(ctx context.Context, instanceName string, bearer
 	}
 
 	if s.pairings.exists(instanceID) {
-		return QRCodeConnectionResult{
-			InstanceName:      instance.Instance.Name,
-			ConnectionStatus:  string(types.InstanceConnectionStatusConnecting),
-			AlreadyConnecting: true,
-		}, nil
+		return s.pairingInProgressResult(instanceID, instance.Instance.Name), nil
 	}
 
 	if err := s.hub.Reserve(instanceID, instance.Instance.Name); err != nil {
@@ -279,6 +271,26 @@ func (s *Service) ConnectQRCode(ctx context.Context, instanceName string, bearer
 		sessionRegistered = false
 		return QRCodeConnectionResult{}, ctx.Err()
 	}
+}
+
+// pairingInProgressResult answers a repeated connect call while a QR pairing is running. It carries the QR currently
+// shown by the pairing session (nomine fork): without it a client that polls the connect route only ever sees the first
+// QR, and the next ones are reachable only through the qrcode.updated webhook.
+func (s *Service) pairingInProgressResult(instanceID string, instanceName string) QRCodeConnectionResult {
+	result := QRCodeConnectionResult{
+		InstanceName:      instanceName,
+		ConnectionStatus:  string(types.InstanceConnectionStatusConnecting),
+		AlreadyConnecting: true,
+	}
+	if session, ok := s.pairings.get(instanceID); ok {
+		if current := session.getCurrentQR(); current != nil {
+			result.Count = current.Count
+			result.Code = current.Code
+			result.Base64 = current.Base64
+			result.ConnectionStatus = string(types.InstanceConnectionStatusQRCode)
+		}
+	}
+	return result
 }
 
 func (s *Service) ConnectPhone(ctx context.Context, instanceName string, bearerToken string, phoneNumber string) (PhonePairingResult, error) {

@@ -360,3 +360,30 @@ type fakeConnectionLock struct{}
 
 func (l *fakeConnectionLock) TryAcquire(context.Context, string) (bool, error) { return true, nil }
 func (l *fakeConnectionLock) Release(context.Context, string) error            { return nil }
+
+func TestPairingInProgressResultCarriesCurrentQR(t *testing.T) {
+	svc := &Service{pairings: newPairingManager()}
+
+	empty := svc.pairingInProgressResult("7", "inst")
+	if !empty.AlreadyConnecting || empty.Base64 != "" || empty.ConnectionStatus != string(types.InstanceConnectionStatusConnecting) {
+		t.Fatalf("without a pairing session: %+v", empty)
+	}
+
+	session := &pairingSession{}
+	if !svc.pairings.add("7", session) {
+		t.Fatal("add pairing session")
+	}
+	waiting := svc.pairingInProgressResult("7", "inst")
+	if waiting.Base64 != "" || waiting.ConnectionStatus != string(types.InstanceConnectionStatusConnecting) {
+		t.Fatalf("before the first QR: %+v", waiting)
+	}
+
+	session.setCurrentQR(QRCodeConnectionResult{Count: 3, Code: "2@abc", Base64: "data:image/png;base64,xyz"})
+	got := svc.pairingInProgressResult("7", "inst")
+	if got.Count != 3 || got.Code != "2@abc" || got.Base64 != "data:image/png;base64,xyz" || !got.AlreadyConnecting {
+		t.Fatalf("current QR not returned: %+v", got)
+	}
+	if got.ConnectionStatus != string(types.InstanceConnectionStatusQRCode) || got.InstanceName != "inst" {
+		t.Fatalf("status/name: %+v", got)
+	}
+}
