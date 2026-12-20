@@ -88,6 +88,10 @@ jobs:
           workload_identity_provider: ${{ env.WIF_PROVIDER }}
           service_account: ${{ env.WIF_SA }}
       - uses: google-github-actions/setup-gcloud@v3
+      - uses: docker/setup-buildx-action@v3
+      # Publica o mesmo manifesto com a tag `:stable` (push pelo registry). `gcloud artifacts docker tags add` sobre uma
+      # tag que já existe pede `artifactregistry.tags.delete`, que o papel de writer não tem.
       - run: |
-          gcloud artifacts docker tags add "$IMAGE@${{ needs.image.outputs.digest }}" "$IMAGE:stable" --quiet
+          gcloud auth configure-docker "${IMAGE%%/*}" --quiet
+          docker buildx imagetools create --tag "$IMAGE:stable" "$IMAGE@${{ needs.image.outputs.digest }}"
           echo "\`:stable\` → \`${{ needs.image.outputs.tag }}\` (\`${{ needs.image.outputs.digest }}\`). A VM troca às 04:00 (São Paulo)." >> "$GITHUB_STEP_SUMMARY"
