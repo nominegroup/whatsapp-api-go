@@ -13,7 +13,7 @@ import (
 	dbtypes "whatsapp-go-api/internal/database/types"
 )
 
-const auditedWhatsmeowVersion = "v0.0.0-20261107160454-79dc2a8c33df"
+const auditedWhatsmeowVersion = "v0.0.0-20261221172530-a05cc9d48b9a"
 
 func TestWhatsmeowVersionForWebhookCoverage(t *testing.T) {
 	data, err := os.ReadFile(filepath.Join("..", "..", "go.mod"))
